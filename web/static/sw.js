@@ -1,7 +1,7 @@
 // Single source of truth for the shell build. web/server.py reads it from
 // here and serves it; the client compares the two to detect (and self-heal)
 // a stale service-worker shell.
-const APP_VERSION = "2.18.1";
+const APP_VERSION = "2.18.2";
 const SHELL_CACHE = "folio-v" + APP_VERSION;
 // Deliberately NOT keyed by APP_VERSION. Cached API responses are user data
 // (the library snapshot that makes an offline launch possible), not part of
@@ -141,23 +141,6 @@ self.addEventListener("fetch", (e) => {
 
   // Other API calls: pass through
   if (url.pathname.startsWith("/api/")) {
-    return;
-  }
-
-  // CDN resources (pdf.js): cache-first
-  if (url.origin !== self.location.origin) {
-    e.respondWith(
-      caches.match(e.request).then((cached) => {
-        if (cached) return cached;
-        return fetch(e.request).then((resp) => {
-          if (resp.ok) {
-            const clone = resp.clone();
-            caches.open(SHELL_CACHE).then((c) => c.put(e.request, clone));
-          }
-          return resp;
-        });
-      })
-    );
     return;
   }
 

@@ -474,10 +474,10 @@ async def security_middleware(request: Request, call_next):
     )
     response.headers["Content-Security-Policy"] = (
         "default-src 'self'; "
-        "script-src 'self' https://cdn.jsdelivr.net; "
+        "script-src 'self'; "
         "worker-src 'self' blob:; "
         "style-src 'self' 'unsafe-inline'; "
-        "connect-src 'self' https://cdn.jsdelivr.net; "
+        "connect-src 'self'; "
         "img-src 'self' blob: data:; "
         "font-src 'self'; "
         "frame-ancestors 'none'; "

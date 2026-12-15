@@ -754,6 +754,18 @@ class TestSecurity:
         assert resp.headers["x-content-type-options"] == "nosniff"
         assert resp.headers["x-frame-options"] == "DENY"
 
+    def test_csp_allows_no_other_origin(self, client):
+        # pdf.js is vendored (/lib/pdfjs), so nothing loads from a CDN.
+        csp = client.get("/api/config").headers["content-security-policy"]
+        allowed = {"'self'", "'none'", "'unsafe-inline'", "blob:", "data:"}
+        directives = {}
+        for directive in filter(None, (d.strip() for d in csp.split(";"))):
+            name, *sources = directive.split()
+            directives[name] = sources
+            assert set(sources) <= allowed, f"{name} allows {set(sources) - allowed}"
+        assert directives["script-src"] == ["'self'"]
+        assert directives["connect-src"] == ["'self'"]
+
     def test_exception_details_not_leaked(self, client, library_with_pdfs):
         state.set_library(library_with_pdfs)
         # Use a path inside the library that doesn't exist
