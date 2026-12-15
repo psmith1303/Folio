@@ -317,7 +317,7 @@ def main():
         else:
             result = None
         if not result:
-            missing.append((sid, arg))
+            missing.append((sid, spec[1]))
             continue
         svg, w_ss, h_ss = result
         f_vis = factor_for(sid)

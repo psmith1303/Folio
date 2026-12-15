@@ -211,7 +211,10 @@ Switching to a different library folder reloads setlists from that folder automa
   `os.replace`) to avoid corruption on power loss, and skips the write when the
   content is unchanged.
 - If the file is absent, `SafeJSON.load` returns `{}` (no setlists).
-- If the file is corrupt JSON, `{}` is returned.
+- If the file is corrupt JSON, `load_setlists()` raises `SafeJSONError` and the
+  server answers every setlist request with 503 ("Setlists unreadable"), so no
+  write replaces the file until it is fixed. Valid JSON that isn't an object
+  loads as `{}`.
 
 ---
 

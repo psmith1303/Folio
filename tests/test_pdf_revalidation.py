@@ -134,10 +134,10 @@ def test_no_library_set_is_still_400_regardless_of_if_none_match(client):
 
 # ---------------------------------------------------------------------------
 # The service worker: cache hit revalidates in the background instead of
-# always re-downloading; cache miss stores before answering.
+# always re-downloading; cache miss stores before answering. These run the
+# real sw.js under Deno, so each is marked (a module-level pytestmark would
+# skip the server tests above too).
 # ---------------------------------------------------------------------------
-
-pytestmark = requires_deno
 
 # A fetch stub that speaks ETags: records every request (url, If-None-Match,
 # cache mode) and answers 304 when the request's If-None-Match names the
@@ -166,6 +166,7 @@ globalThis.fetch = async (req, opts) => {
 """
 
 
+@requires_deno
 def test_cache_hit_serves_the_cached_copy_immediately_even_if_the_server_changed():
     """Stale-while-revalidate: the answer is the OLD cached bytes, served
     before the background fetch can have any effect -- not a blocking
@@ -187,6 +188,7 @@ console.log(JSON.stringify({{ status: served.status, body }}));
     assert r["body"] == "%PDF-1.4 v1"
 
 
+@requires_deno
 def test_cache_hit_background_request_carries_if_none_match_and_no_store():
     path = "/m/Bach - Suite.pdf"
     r = _sw(CONDITIONAL_FETCH + f"""
@@ -201,6 +203,7 @@ console.log(JSON.stringify({{ reqs: __reqs }}));
     assert r["reqs"][1]["cache"] == "no-store"
 
 
+@requires_deno
 def test_304_on_revalidation_leaves_the_cached_bytes_unchanged_and_is_not_restored():
     path = "/m/Bach - Suite.pdf"
     r = _sw(CONDITIONAL_FETCH + f"""
@@ -217,6 +220,7 @@ console.log(JSON.stringify({{ reqs: __reqs, body: await cached.text(),
     assert r["lastUsed"] == 5000                         # the hit itself still recorded the use
 
 
+@requires_deno
 def test_200_on_revalidation_replaces_the_cached_bytes_and_stays_unpinned():
     path = "/m/Bach - Suite.pdf"
     r = _sw(CONDITIONAL_FETCH + f"""
@@ -233,6 +237,7 @@ console.log(JSON.stringify({{ body: await cached.text(),
     assert r["pinned"] is False
 
 
+@requires_deno
 def test_200_on_revalidation_keeps_a_pinned_pdf_pinned():
     path = "/m/Bach - Suite.pdf"
     r = _sw(CONDITIONAL_FETCH + f"""
@@ -248,6 +253,7 @@ console.log(JSON.stringify({{ pinned: __state().lru[{json.dumps(path)}].pinned,
     assert r["body"] == "%PDF-1.4 v2 CHANGED"
 
 
+@requires_deno
 def test_a_cached_copy_with_no_etag_still_revalidates_unconditionally():
     """No stored etag (e.g. an older cache entry) means no If-None-Match can
     be sent, but the background fetch must still happen -- it must not be
@@ -262,6 +268,7 @@ console.log(JSON.stringify({{ reqs: __reqs }}));
     assert r["reqs"][0]["inm"] is None
 
 
+@requires_deno
 def test_cache_miss_stores_before_the_response_is_returned():
     """A page's cachePdf awaits this same fetch; if storage happened after
     the response were returned, a page racing to pin it right after could
@@ -282,6 +289,7 @@ console.log(JSON.stringify({{ status: r.status, storedByThen: !!cached }}));
     assert r["storedByThen"] is True
 
 
+@requires_deno
 def test_cache_miss_truncated_response_is_not_stored():
     path = "/m/Bach - Suite.pdf"
     r = _sw(f"""
@@ -293,8 +301,3 @@ console.log(JSON.stringify({{ status, ...__state() }}));
     assert r["status"] == 200                # the (truncated) response still reaches the caller
     assert r["stores"].get("folio-pdfs-v2", []) == []
     assert path not in r["lru"]
-
-
-def test_no_library_set_is_still_400_regardless_of_if_none_match(client):
-    resp = client.get("/api/pdf?path=x.pdf", headers={"If-None-Match": "*"})
-    assert resp.status_code == 400

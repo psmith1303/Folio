@@ -6,7 +6,9 @@ import pytest
 from fastapi.testclient import TestClient
 
 import web.server as srv
-from web.core import SafeJSON, load_hash_index, load_recent, load_setlists, normalize_path
+from web.core import (
+    SafeJSON, load_hash_index, load_recent, load_setlists, normalize_path, portable_path,
+)
 from web.server import app, state
 
 
@@ -1624,12 +1626,112 @@ class TestOfflineWanted:
         state.set_library(library_with_pdfs)
         client.post("/api/setlists", json={"name": "A"})
         client.put("/api/setlists/A", json={"items": [_song("X")]})
-        with open(state.setlist_path(), "w") as f:
-            f.write("{ not json")
+        _corrupt(state.setlist_path())
         assert client.get("/api/offline/wanted").status_code == 503
 
     def test_no_library_answers_503(self, client):
         assert client.get("/api/offline/wanted").status_code == 503
+
+
+# ---------------------------------------------------------------------------
+# An unreadable setlists file: every setlist endpoint fails closed (503) and
+# leaves the file alone. A heal that can't read the setlists or the recent
+# list keeps the hash index, so a later scan retries it.
+# ---------------------------------------------------------------------------
+
+_CORRUPT = b"{ not json"
+
+
+def _corrupt(path: str) -> None:
+    with open(path, "wb") as f:
+        f.write(_CORRUPT)
+
+
+def _corrupt_setlists() -> None:
+    _corrupt(state.setlist_path())
+
+
+def _setlists_bytes() -> bytes:
+    with open(state.setlist_path(), "rb") as f:
+        return f.read()
+
+
+class TestUnreadableSetlists:
+    @pytest.mark.parametrize("method, url, body", [
+        ("POST", "/api/setlists", {"name": "New"}),
+        ("PUT", "/api/setlists/A", {"items": []}),
+        ("POST", "/api/setlists/A/shuffle", {"shuffle": True}),
+        ("DELETE", "/api/setlists/A", None),
+        ("POST", "/api/setlists/A/rename", {"new_name": "B"}),
+    ])
+    def test_writes_answer_503_and_leave_the_file_alone(
+            self, client, library_with_pdfs, method, url, body):
+        state.set_library(library_with_pdfs)
+        _corrupt_setlists()
+        resp = client.request(method, url, json=body)
+        assert resp.status_code == 503
+        assert _setlists_bytes() == _CORRUPT
+
+    @pytest.mark.parametrize("url", [
+        "/api/setlists", "/api/setlists/A", "/api/setlists/A/flat",
+        "/api/setlists/A/playback",
+    ])
+    def test_reads_answer_503_not_an_empty_list(self, client, library_with_pdfs, url):
+        state.set_library(library_with_pdfs)
+        _corrupt_setlists()
+        assert client.get(url).status_code == 503
+
+    def test_a_missing_file_is_still_no_setlists(self, client, library_with_pdfs):
+        state.set_library(library_with_pdfs)
+        assert client.get("/api/setlists").json() == {"setlists": []}
+
+    @pytest.mark.parametrize("unreadable", ["setlists", "recent"])
+    @pytest.mark.parametrize("trigger", ["rescan", "tag-rename"])
+    def test_a_failed_heal_keeps_the_hash_index_and_a_later_scan_retries(
+            self, client, tmp_path, trigger, unreadable):
+        pdf = tmp_path / "Bach - Suite.pdf"
+        pdf.write_bytes(f"%PDF-1.4 heal retry {trigger} {unreadable}".encode())
+        state.set_library(str(tmp_path))
+        old_p = portable_path(str(pdf))
+        setlists = {"My Set": {"items": [{"type": "song", "path": old_p}], "shuffle": False}}
+        recent = [{"filepath": old_p, "timestamp": 1}]
+        SafeJSON.save(state.setlist_path(), setlists)
+        SafeJSON.save(state.recent_path(), recent)
+        bad = state.setlist_path() if unreadable == "setlists" else state.recent_path()
+        _corrupt(bad)
+
+        if trigger == "rescan":
+            new_pdf = tmp_path / "Bach - Cello Suite.pdf"
+            os.rename(str(pdf), str(new_pdf))
+            state.set_library(str(tmp_path))
+        else:
+            new_pdf = tmp_path / "Bach - Suite -- jazz.pdf"
+            resp = client.put("/api/scores/tags",
+                              json={"path": "Bach - Suite.pdf", "filename_tags": ["jazz"]})
+            assert resp.status_code == 200
+            assert new_pdf.exists() and not pdf.exists()
+        with open(bad, "rb") as f:
+            assert f.read() == _CORRUPT
+        index = load_hash_index(state.hash_index_path(), state.library_dir)
+        assert list(index.values()) == [old_p]
+
+        SafeJSON.save(bad, setlists if unreadable == "setlists" else recent)
+        state.set_library(str(tmp_path))
+        new_p = portable_path(str(new_pdf))
+        items = load_setlists(state.setlist_path(), state.library_dir)["My Set"]["items"]
+        assert items[0]["path"] == new_p
+        assert load_recent(state.recent_path(), state.library_dir)[0]["filepath"] == new_p
+        index = load_hash_index(state.hash_index_path(), state.library_dir)
+        assert list(index.values()) == [new_p]
+
+
+def test_rate_limit_answers_429_with_the_security_headers(client):
+    for _ in range(srv._RATE_LIMIT):
+        assert client.post("/api/clientlog", json={"level": "info"}).status_code == 200
+    resp = client.post("/api/clientlog", json={"level": "info"})
+    assert resp.status_code == 429
+    assert resp.json() == {"detail": "Too many requests"}
+    assert resp.headers["X-Content-Type-Options"] == "nosniff"
 
 
 def test_recent_keeps_200():

@@ -16,7 +16,7 @@ from collections import defaultdict
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -294,16 +294,7 @@ def _heal_references(st: "AppState") -> None:
     if remap:
         log.info("Detected %d renamed score(s), healing references", len(remap))
         _heal_annotation_sidecars(remap)
-        try:
-            _heal_setlist_paths(remap)
-        except SafeJSONError as e:
-            healed_ok = False
-            log.warning("Could not heal setlist paths: %s", e)
-        try:
-            _heal_recent_paths(remap)
-        except SafeJSONError as e:
-            healed_ok = False
-            log.warning("Could not heal recent paths: %s", e)
+        healed_ok = _heal_stored_paths(remap)
 
     if not healed_ok:
         # Keep the old index so the next scan re-derives this remap and tries
@@ -339,17 +330,42 @@ def _heal_annotation_sidecars(remap: dict[str, str]) -> None:
 
 
 def _heal_setlist_paths(remap: dict[str, str]) -> None:
-    """Rewrite setlist song paths through *remap* (old portable -> new)."""
-    data = _load_setlists()
+    """Rewrite setlist song paths through *remap* (old portable -> new).
+
+    Raises SafeJSONError if the setlists can't be read (the callers keep the
+    hash index then, so a later scan retries).
+    """
+    data = load_setlists(state.setlist_path(), state.library_dir)
     if remap_setlist_paths(data, remap):
         _save_setlists(data)
 
 
 def _heal_recent_paths(remap: dict[str, str]) -> None:
-    """Rewrite recent-list filepaths through *remap* (old portable -> new)."""
-    data = _load_recent()
+    """Rewrite recent-list filepaths through *remap* (old portable -> new).
+
+    Raises SafeJSONError if the recent list can't be read or saved.
+    """
+    data = load_recent(state.recent_path(), state.library_dir)
     if remap_recent_paths(data, remap):
         _save_recent(data)
+
+
+def _heal_stored_paths(remap: dict[str, str]) -> bool:
+    """Rewrite the setlists' and the recent list's paths through *remap*.
+
+    Returns False if either couldn't be read or saved (logged). The caller
+    then keeps the hash index's old entries, so the next scan derives the
+    same remap and retries: both heals are idempotent.
+    """
+    ok = True
+    for heal in (_heal_setlist_paths, _heal_recent_paths):
+        try:
+            heal(remap)
+        except SafeJSONError as e:
+            ok = False
+            log.warning("%s failed for %d renamed score(s): %s",
+                        heal.__name__, len(remap), e)
+    return ok
 
 
 state = AppState()
@@ -425,13 +441,15 @@ _RATE_WINDOW = 5.0  # seconds
 _RATE_LIMIT = 30  # max requests per window per key
 
 
-def _check_rate_limit(key: str) -> None:
+def _over_rate_limit(key: str) -> bool:
+    """Record a request for *key*; True if it is over the limit."""
     now = time.monotonic()
     bucket = _rate_buckets[key]
     _rate_buckets[key] = bucket = [t for t in bucket if now - t < _RATE_WINDOW]
     if len(bucket) >= _RATE_LIMIT:
-        raise HTTPException(status_code=429, detail="Too many requests")
+        return True
     bucket.append(now)
+    return False
 
 
 @app.middleware("http")
@@ -439,11 +457,13 @@ async def security_middleware(request: Request, call_next):
     path = request.url.path
     client = request.client.host if request.client else "unknown"
 
-    # Rate-limit write endpoints to prevent abuse
-    if request.method in ("POST", "PUT", "DELETE"):
-        _check_rate_limit(f"{client}:{path}")
-
-    response = await call_next(request)
+    # Rate-limit write endpoints to prevent abuse. Answered here, not raised:
+    # an HTTPException from middleware never reaches FastAPI's handler (500).
+    if (request.method in ("POST", "PUT", "DELETE")
+            and _over_rate_limit(f"{client}:{path}")):
+        response = JSONResponse({"detail": "Too many requests"}, status_code=429)
+    else:
+        response = await call_next(request)
 
     # Security headers
     response.headers["X-Content-Type-Options"] = "nosniff"
@@ -628,20 +648,17 @@ def update_score_tags(req: UpdateTagsRequest):
     old_portable = portable_path(score.filepath)
     new_portable = portable_path(new_score.filepath)
     if old_portable != new_portable:
-        _heal_setlist_paths({old_portable: new_portable})
-
-        # Keep hash index in sync with in-app renames
-        try:
-            idx = load_hash_index(state.hash_index_path(), state.library_dir)
-            if remap_hash_index(idx, {old_portable: new_portable}):
-                save_hash_index(state.hash_index_path(), idx, state.library_dir)
-        except SafeJSONError:
-            pass
-
-        try:
-            _heal_recent_paths({old_portable: new_portable})
-        except SafeJSONError:
-            pass
+        remap = {old_portable: new_portable}
+        # Keep the hash index in sync with in-app renames, unless a heal
+        # failed: the old entry then lets the next scan (_heal_references)
+        # see this rename and retry the heals.
+        if _heal_stored_paths(remap):
+            try:
+                idx = load_hash_index(state.hash_index_path(), state.library_dir)
+                if remap_hash_index(idx, remap):
+                    save_hash_index(state.hash_index_path(), idx, state.library_dir)
+            except SafeJSONError:
+                pass
 
     return {"ok": True, "score": new_score.to_dict(state.library_dir)}
 
@@ -820,14 +837,17 @@ def clear_recent():
 # ---------------------------------------------------------------------------
 
 
-def _load_setlists(strict: bool = False) -> dict:
-    """The setlists; {} if the file can't be read, or with *strict* a 503."""
+def _load_setlists() -> dict:
+    """The setlists ({} if there is no file yet).
+
+    Fails closed: a file that exists but can't be read or parsed answers 503.
+    Taking it as empty would show no setlists, and the next write would save
+    that over every setlist in the file.
+    """
     try:
         return load_setlists(state.setlist_path(), state.library_dir)
-    except SafeJSONError:
-        if strict:
-            raise HTTPException(status_code=503, detail="Setlists unreadable")
-        return {}
+    except SafeJSONError as e:
+        raise HTTPException(status_code=503, detail="Setlists unreadable") from e
 
 
 def _save_setlists(data: dict) -> None:
@@ -982,7 +1002,7 @@ def get_offline_wanted():
     """
     if not state.library_dir:
         raise HTTPException(status_code=503, detail="No library")
-    data = _load_setlists(strict=True)
+    data = _load_setlists()
     # Every setlist's own songs: a referenced setlist is itself in *data*,
     # so the union needs no expansion of setlist_refs.
     setlist_paths: dict[str, None] = {}
