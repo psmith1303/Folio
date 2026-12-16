@@ -30,7 +30,7 @@ the full feature list and run instructions.
   `localStorage` is real and persists across runs within one pytest session
   (conftest gives each session a scratch HOME). Two sliced functions with one
   name: wrap one in an IIFE, don't rename it.
-- Tests must not read git history or gitignored files: /ship runs them from an
+- Tests must not read git history or gitignored files: /deploy runs them from an
   export with no `.git`.
 - The library and checkout on `/mnt/z` are case-insensitive drvfs; `tmp_path`
   isn't. Filename code needs one test on the real drive (`tests/test_sort_tags.py`).
@@ -38,7 +38,7 @@ the full feature list and run instructions.
 
 ## Loop preferences
 Keep plan steps whole (Peter chose "one step, as planned" and "one commit" every
-time); at /ship offer a fix/refactor split once and recommend one commit when the
+time); at /deploy offer a fix/refactor split once and recommend one commit when the
 plan item covers the fix. A separate fix Peter asked for still gets its own commit.
 
 ## Rules
@@ -52,7 +52,7 @@ plan item covers the fix. A separate fix Peter asked for still gets its own comm
   "Music-Master and the light library").
 - `config.json` and other runtime `*.json` are local and gitignored. Never
   commit them.
-- Don't push before /ship: a push deploys.
+- Don't push before /deploy step 8: a push deploys.
 - Keep login/auth UI text generic ("Enter access code:"): never hint at the
   passphrase format.
 - Update README.md in the same commit as the code change it describes.
